@@ -2,6 +2,12 @@
 # A pipeline fails if any part fails, so "curl ... | bash" notices a failed download
 set -o pipefail
 
+# Debian/Ubuntu only: fail now instead of half-installing on macOS or Alpine
+if [ "$(uname -s)" != "Linux" ] || ! command -v apt-get &> /dev/null; then
+    echo "This installer supports Linux with apt (Debian/Ubuntu) only." >&2
+    exit 1
+fi
+
 REPO_URL="https://github.com/marcfabregatb/dotfiles-dev.git"
 TARGET_DIR="$HOME/dotfiles-dev"
 
@@ -9,12 +15,29 @@ TARGET_DIR="$HOME/dotfiles-dev"
 SUDO=""
 [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
-# Bootstrap: if run via curl|bash, clone the repo first
+# Keep apt from blocking on debconf prompts (tzdata etc.). sudo resets the environment,
+# so apt_get passes the variable through explicitly
+export DEBIAN_FRONTEND=noninteractive
+apt_get() { $SUDO env DEBIAN_FRONTEND=noninteractive apt-get "$@"; }
+
+# Bootstrap: with no script on disk (bash <(curl ...), the form the README documents),
+# clone the repo first. "curl | bash" also lands here, but it eats stdin, so the optional
+# tool prompts are skipped; use the process-substitution form to get them.
 if [ -z "${BASH_SOURCE[0]}" ] || [ "${BASH_SOURCE[0]}" = "bash" ] || [[ "${BASH_SOURCE[0]}" == /dev/* ]] || [[ "${BASH_SOURCE[0]}" == /proc/* ]]; then
     echo "Cloning dotfiles-dev..."
-    command -v git &> /dev/null || { $SUDO apt-get update && $SUDO apt-get install -y git; }
-    git clone "$REPO_URL" "$TARGET_DIR" 2>/dev/null || git -C "$TARGET_DIR" pull
-    exec bash "$TARGET_DIR/install.sh"
+    if ! command -v git &> /dev/null; then
+        { apt_get update && apt_get install -y git; } || { echo "Could not install git." >&2; exit 1; }
+    fi
+    if [ -d "$TARGET_DIR/.git" ]; then
+        git -C "$TARGET_DIR" pull --ff-only || sync_failed=1
+    else
+        git clone "$REPO_URL" "$TARGET_DIR" || sync_failed=1
+    fi
+    if [ -n "${sync_failed:-}" ] || [ ! -d "$TARGET_DIR/.git" ]; then
+        echo "Could not clone or update $TARGET_DIR (uncommitted changes there?)." >&2
+        exit 1
+    fi
+    exec bash "$TARGET_DIR/install.sh" "$@"
 fi
 
 DOTFILES_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -28,8 +51,6 @@ echo "Starting dotfiles-dev installation..."
 load_brew_env() {
     if [ -f "/home/linuxbrew/.linuxbrew/bin/brew" ]; then
         eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-    elif [ -f "/opt/homebrew/bin/brew" ]; then
-        eval "$(/opt/homebrew/bin/brew shellenv)"
     fi
 }
 
@@ -61,7 +82,15 @@ mkdir -p "$DOTFILES_DIR/plugins"
 apt_packages=(vim nano zsh curl git fzf unzip tmux rsync bat)
 missing=()
 for pkg in "${apt_packages[@]}"; do
-    command -v "$pkg" &> /dev/null && continue
+    if command -v "$pkg" &> /dev/null; then
+        # Minimal images ship vim-tiny, which provides `vim` but lacks syntax support;
+        # captured first because grep -q can cut vim off and fail under pipefail
+        if [ "$pkg" = "vim" ]; then
+            vim_info=$(vim --version 2>/dev/null)
+            grep -q '+syntax' <<< "$vim_info" || missing+=("$pkg")
+        fi
+        continue
+    fi
     # Debian/Ubuntu install bat's command as batcat
     [ "$pkg" = "bat" ] && command -v batcat &> /dev/null && continue
     missing+=("$pkg")
@@ -69,13 +98,14 @@ done
 
 if [ ${#missing[@]} -gt 0 ]; then
     echo "Installing missing packages: ${missing[*]}..."
-    { $SUDO apt-get update && $SUDO apt-get install -y "${missing[@]}"; } || failed+=("apt packages (${missing[*]})")
+    { apt_get update && apt_get install -y "${missing[@]}"; } || failed+=("apt packages (${missing[*]})")
 fi
 
 # -- Symlink config files (before tool installs so ~/.zshrc exists) --
 # A real file already in place is kept as <file>.bak.<timestamp> instead of being overwritten
 link_file() {
     local src=$1 dest=$2
+    mkdir -p "$(dirname "$dest")"
     if [ -e "$dest" ] && [ ! -L "$dest" ]; then
         local backup
         backup="$dest.bak.$(date +%Y%m%d%H%M%S)"
@@ -92,6 +122,8 @@ link_file "$DOTFILES_DIR/.tmux.conf" "$HOME/.tmux.conf"
 link_file "$DOTFILES_DIR/.nanorc" "$HOME/.nanorc"
 mkdir -p "$HOME/.nano"
 for syntax in "$DOTFILES_DIR"/nano/*.nanorc; do
+    # An empty nano/ leaves the glob unexpanded; don't link a literal "*.nanorc"
+    [ -e "$syntax" ] || continue
     link_file "$syntax" "$HOME/.nano/$(basename "$syntax")"
 done
 
@@ -109,12 +141,45 @@ install_plugin() {
 install_plugin "zsh-autosuggestions" "https://github.com/zsh-users/zsh-autosuggestions"
 install_plugin "zsh-syntax-highlighting" "https://github.com/zsh-users/zsh-syntax-highlighting"
 
-# -- Install Oh My Posh (direct binary, no Homebrew needed) --
+# -- Optional tools (interactive prompt) --
+ask_install() {
+    local name=$1
+    # Skip prompt if already installed
+    command -v "$name" &> /dev/null && return 1
+    # Skip prompts in non-interactive mode (e.g. piped scripts in CI)
+    [[ ! -t 0 ]] && return 1
+    read -rp "Install $name? [y/N] " answer
+    [[ "$answer" =~ ^[Yy]$ ]]
+}
+
+# Homebrew goes first so the tools below can use it. Its installer refuses to run as root.
+if [ "$(id -u)" -ne 0 ] && ask_install "brew"; then
+    echo "Installing Homebrew..."
+    # Minimal images lack the build tools Homebrew needs
+    if ! { apt_get update && apt_get install -y build-essential procps file; }; then
+        failed+=("Homebrew prerequisites")
+    # Download first: bash -c "" on a failed download would succeed silently
+    elif brew_installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh); then
+        /bin/bash -c "$brew_installer" || failed+=("Homebrew")
+    else
+        failed+=("Homebrew (download)")
+    fi
+fi
+
+# Configure brew PATH for current session if it was just installed
+load_brew_env
+
+# -- Install Oh My Posh (direct binary into ~/.local/bin, no sudo or Homebrew needed) --
 if ! command -v oh-my-posh &> /dev/null; then
     echo "Installing Oh My Posh..."
-    if curl -fsSL https://ohmyposh.dev/install.sh | $SUDO bash -s -- -d /usr/local/bin; then
+    mkdir -p "$HOME/.local/bin"
+    if curl -fsSL https://ohmyposh.dev/install.sh | bash -s -- -d "$HOME/.local/bin"; then
+        # Fonts render on the client terminal, so only install one when a desktop session
+        # exists here. A font failure never fails the install.
         # Nerd Fonts name for Cascadia Code; it installs as "CaskaydiaCove Nerd Font"
-        oh-my-posh font install CascadiaCode || failed+=("CascadiaCode Nerd Font")
+        if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+            oh-my-posh font install CascadiaCode || echo "Warning: Nerd Font install failed; install one on your client machine." >&2
+        fi
     else
         failed+=("oh-my-posh")
     fi
@@ -139,59 +204,45 @@ if ! command -v atuin &> /dev/null; then
     curl --proto '=https' --tlsv1.2 -LsSf https://setup.atuin.sh | sh || failed+=("atuin")
 fi
 
-# -- Optional tools (interactive prompt) --
-ask_install() {
-    local name=$1
-    # Skip prompt if already installed
-    command -v "$name" &> /dev/null && return 1
-    # Skip prompts in non-interactive mode (e.g. piped scripts in CI)
-    [[ ! -t 0 ]] && return 1
-    read -rp "Install $name? [y/N] " answer
-    [[ "$answer" =~ ^[Yy]$ ]]
-}
-
-if ask_install "brew"; then
-    echo "Installing Homebrew..."
-    # Download first: bash -c "" on a failed download would succeed silently
-    if brew_installer=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh); then
-        /bin/bash -c "$brew_installer" || failed+=("Homebrew")
-    else
-        failed+=("Homebrew (download)")
+# Install a jesseduffield release binary (lazygit, lazydocker) into /usr/local/bin.
+# Returns 0 on success or unsupported architecture (skipped), 1 on a real failure.
+install_github_tarball() {
+    local name=$1 repo=$2 arch tag_url version tmp rc=1
+    case "$(uname -m)" in
+        x86_64) arch="x86_64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *) echo "Skipping $name: unsupported architecture $(uname -m)"; return 0 ;;
+    esac
+    # Read the version from the releases/latest redirect (.../tag/vX.Y.Z); unlike the
+    # GitHub API this has no 60-requests-per-hour limit
+    tag_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") || return 1
+    version=${tag_url##*/v}
+    [[ "$version" =~ ^[0-9][0-9.]*$ ]] || return 1
+    # Download in a temp dir, never the current directory (which may be this repo)
+    tmp=$(mktemp -d) || return 1
+    if curl -fsSLo "$tmp/$name.tar.gz" "https://github.com/$repo/releases/download/v${version}/${name}_${version}_Linux_${arch}.tar.gz" \
+        && $SUDO tar xf "$tmp/$name.tar.gz" -C /usr/local/bin "$name"; then
+        rc=0
     fi
-fi
-
-# Configure brew PATH for current session if it was just installed
-load_brew_env
+    rm -rf "$tmp"
+    return $rc
+}
 
 if ask_install "lazydocker"; then
     echo "Installing lazydocker..."
-    curl -fsSL https://raw.githubusercontent.com/jesseduffield/lazydocker/master/scripts/install_update_linux.sh | bash || failed+=("lazydocker")
+    if command -v brew &> /dev/null; then
+        brew install lazydocker || failed+=("lazydocker")
+    else
+        install_github_tarball lazydocker jesseduffield/lazydocker || failed+=("lazydocker")
+    fi
 fi
 
 if ask_install "lazygit"; then
     echo "Installing lazygit..."
-    case "$(uname -m)" in
-        x86_64) LAZYGIT_ARCH="x86_64" ;;
-        aarch64|arm64) LAZYGIT_ARCH="arm64" ;;
-        *) LAZYGIT_ARCH="" ;;
-    esac
     if command -v brew &> /dev/null; then
         brew install lazygit || failed+=("lazygit")
-    elif [ -n "$LAZYGIT_ARCH" ]; then
-        # Read the version from the releases/latest redirect (.../tag/vX.Y.Z); unlike the
-        # GitHub API this has no 60-requests-per-hour limit
-        LAZYGIT_TAG_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/jesseduffield/lazygit/releases/latest)
-        LAZYGIT_VERSION=${LAZYGIT_TAG_URL##*/v}
-        if [[ "$LAZYGIT_VERSION" =~ ^[0-9][0-9.]*$ ]] \
-            && curl -fsSLo /tmp/lazygit.tar.gz "https://github.com/jesseduffield/lazygit/releases/download/v${LAZYGIT_VERSION}/lazygit_${LAZYGIT_VERSION}_Linux_${LAZYGIT_ARCH}.tar.gz" \
-            && $SUDO tar xf /tmp/lazygit.tar.gz -C /usr/local/bin lazygit; then
-            :
-        else
-            failed+=("lazygit")
-        fi
-        rm -f /tmp/lazygit.tar.gz
     else
-        echo "Skipping lazygit: unsupported architecture $(uname -m)"
+        install_github_tarball lazygit jesseduffield/lazygit || failed+=("lazygit")
     fi
 fi
 
@@ -205,7 +256,7 @@ if ask_install "gh"; then
             && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | $SUDO tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
             && $SUDO chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
             && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | $SUDO tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-            && $SUDO apt-get update && $SUDO apt-get install -y gh
+            && apt_get update && apt_get install -y gh
         } || failed+=("gh")
     fi
 fi
@@ -222,9 +273,18 @@ if ask_install "navi"; then
 fi
 
 # -- Set zsh as default shell --
-if [ "$SHELL" != "$(command -v zsh)" ]; then
-    echo "Setting zsh as default shell..."
-    $SUDO chsh -s "$(command -v zsh)" "$(whoami)" || failed+=("set zsh as default shell")
+# Compare the login shell in the passwd database ($SHELL is just the inherited env var),
+# with both paths resolved so /bin/zsh and /usr/bin/zsh count as the same
+zsh_path=$(command -v zsh)
+if [ -z "$zsh_path" ]; then
+    echo "Skipping default shell change: zsh is not installed."
+else
+    zsh_path=$(readlink -f "$zsh_path")
+    login_shell=$(getent passwd "$(whoami)" | cut -d: -f7)
+    if [ "$(readlink -f "$login_shell" 2>/dev/null)" != "$zsh_path" ]; then
+        echo "Setting zsh as default shell..."
+        $SUDO chsh -s "$zsh_path" "$(whoami)" || failed+=("set zsh as default shell")
+    fi
 fi
 
 if [ ${#failed[@]} -gt 0 ]; then
