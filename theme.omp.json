@@ -31,9 +31,7 @@
           "background": "#FCC624",
           "background_templates": [
             "{{ if eq .Icon \"\uf31b\" }}#E95420{{ end }}",
-            "{{ if eq .Icon \"\uf306\" }}#A80030{{ end }}",
-            "{{ if eq .Icon \"\uF179\" }}#A2AAAD{{ end }}",
-            "{{ if eq .Icon \"\uE62A\" }}#00ADEF{{ end }}"
+            "{{ if eq .Icon \"\uf306\" }}#A80030{{ end }}"
           ],
           "template": " {{ .Icon }} "
         },
@@ -59,13 +57,12 @@
             "enable_hyperlink": true,
             "folder_icon": "<#ffffff> </>",
             "folder_separator_icon": "<#ffffff> </>",
-            "home_icon": " "
+            "home_icon": "\uf015 "
           },
           "style": "powerline",
           "template": " \ue5ff {{ .Path }} ",
           "type": "path"
         },
-      
         {
           "background": "#FFFB38",
           "background_templates": [
@@ -75,15 +72,14 @@
             "{{ if gt .Behind 0 }}#C792EA{{ end }}"
           ],
           "foreground": "#011627",
-          "leading_diamond": "<transparent,background>\ue0b0</>",
+          "powerline_symbol": "\ue0b0",
           "options": {
             "branch_icon": "\ue725 ",
-            "fetch_status": false,
+            "fetch_status": true,
             "fetch_upstream_icon": true
           },
-          "style": "diamond",
+          "style": "powerline",
           "template": " {{ .UpstreamIcon }}{{ .HEAD }}{{ .BranchStatus }}{{ if .Working.Changed }} \uf044 {{ .Working.String }}{{ end }}{{ if and (.Working.Changed) (.Staging.Changed) }} |{{ end }}{{ if .Staging.Changed }}<#ef5350> \uf046 {{ .Staging.String }}</>{{ end }} ",
-          "trailing_diamond": "",
           "type": "git"
         },
         {
@@ -92,7 +88,6 @@
             "{{ if gt .Code 0 }}#f1184c{{ end }}"
           ],
           "foreground": "#ffffff",
-          "leading_diamond": "<transparent,background>\ue0b0</>",
           "style": "diamond",
           "template": " \ue23a ",
           "trailing_diamond": "\ue0b4",
