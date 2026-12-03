@@ -15,4 +15,5 @@ set smartcase       " ... unless search contains uppercase
 set cursorline      " Highlight the current line
 set showcmd         " Show partially typed commands
 set wildmenu        " Visual autocomplete for command menu
-set clipboard=unnamedplus " Use system clipboard if available
+" Use system clipboard only when this Vim was built with +clipboard
+if has('clipboard') | set clipboard=unnamedplus | endif
