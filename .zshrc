@@ -1,17 +1,18 @@
 # -- Environment --
 export DOTFILES_DIR="${${(%):-%x}:A:h}"
-export PATH="$HOME/.local/bin:$PATH"
-export COLORTERM=truecolor
+# Truecolor breaks the Linux console and dumb terminals
+[[ "$TERM" != "linux" && "$TERM" != "dumb" ]] && export COLORTERM=truecolor
 
-# Homebrew
+# Homebrew (Linux only; explicit zsh so fpath gets its completions)
 if [ -f "/home/linuxbrew/.linuxbrew/bin/brew" ]; then
-    eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-elif [ -f "/opt/homebrew/bin/brew" ]; then
-    eval "$(/opt/homebrew/bin/brew shellenv)"
+    eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv zsh)"
 fi
 
 # -- Atuin binary dir (its installer no longer writes ~/.atuin/bin/env, so add it here) --
 [[ -d "$HOME/.atuin/bin" ]] && export PATH="$HOME/.atuin/bin:$PATH"
+
+# Last, so user-local binaries win over Homebrew's (brew shellenv prepends its own bin)
+export PATH="$HOME/.local/bin:$PATH"
 
 # -- History --
 HISTFILE=~/.zsh_history
@@ -46,7 +47,7 @@ fi
 # bat (syntax-highlighted cat; Debian/Ubuntu name the command batcat).
 # cat keeps no decorations so copied text stays clean, and output into a pipe or file
 # stays plain text, so scripts are unaffected. Run `bat FILE` for line numbers and a header.
-if command -v batcat &> /dev/null; then
+if ! command -v bat &> /dev/null && command -v batcat &> /dev/null; then
     alias bat='batcat'
 fi
 if command -v bat &> /dev/null || command -v batcat &> /dev/null; then
@@ -54,6 +55,7 @@ if command -v bat &> /dev/null || command -v batcat &> /dev/null; then
 fi
 
 # Atuin (visual history search: Up arrow to browse, Ctrl+R to search)
+# Runs after fzf on purpose: atuin takes Ctrl+R over fzf's binding. Don't reorder.
 if command -v atuin &> /dev/null; then
     eval "$(atuin init zsh)"
 fi
@@ -73,6 +75,9 @@ fi
 if command -v oh-my-posh &> /dev/null; then
     eval "$(oh-my-posh init zsh --config "$DOTFILES_DIR/theme.omp.json")"
 fi
+
+# -- Machine-specific / private config (untracked; before plugins so syntax-highlighting stays last) --
+[[ -f "$HOME/.zshrc.local" ]] && source "$HOME/.zshrc.local"
 
 # -- Plugins (after tools, so they see every widget) --
 # Autosuggestions (fish-like ghost text, accept with Right Arrow)
