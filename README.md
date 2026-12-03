@@ -1,6 +1,6 @@
 # dotfiles-dev
 
-Personal dotfiles for my development environment on **Debian/Ubuntu**, including VS Code DevContainers.
+Personal dotfiles for my development environment on **Linux only (Debian/Ubuntu with apt)**, including VS Code DevContainers. `install.sh` exits right away on macOS or anything without `apt-get`.
 
 ## What's included
 
@@ -18,11 +18,11 @@ Personal dotfiles for my development environment on **Debian/Ubuntu**, including
 - **lazydocker** - terminal UI for Docker (optional)
 - **lazygit** - terminal UI for Git (optional)
 - **gh** - GitHub CLI (optional)
-- **Homebrew** - package manager, used for zoxide, lazygit, gh and navi when present (optional)
+- **Homebrew** - package manager, used for zoxide, lazydocker, lazygit, gh and navi when present (optional; skipped when running as root, since Homebrew refuses to run as root)
 - **navi** - interactive cheatsheets (Ctrl+G to search and insert a command) (optional), with personal sheets for docker, git, ssh and debian in `cheats/`
 
 **Editor:**
-- Minimal Vim config with search highlighting, smart indent, and system clipboard (needs a Vim built with `+clipboard`, e.g. `vim-gtk3`)
+- Minimal Vim config with search highlighting and smart indent. The system clipboard is used only when Vim is built with `+clipboard` (e.g. `vim-gtk3`; plain `vim` on headless hosts skips it)
 - nano syntax highlighting for `.env` files (keys, values, quoted strings, `${VAR}` references, comments); add more syntaxes as `nano/*.nanorc`
 
 ## Install
@@ -50,13 +50,19 @@ Add to your VS Code **settings.json**:
 "dotfiles.installCommand": "bash ./install.sh"
 ```
 
+## Local overrides
+
+Machine-specific or private shell config (tool installers that append to `.zshrc`, secrets, host-only aliases) goes in `~/.zshrc.local`. It is not tracked, and `.zshrc` sources it if present, before the plugins so syntax highlighting stays last.
+
 ## Nerd Fonts
 
-For prompt icons, install a [Nerd Font](https://www.nerdfonts.com/) on your host:
+The prompt icons are drawn by the terminal on your **client machine** (the laptop or desktop you connect from), not by the Linux host or devcontainer. Install a [Nerd Font](https://www.nerdfonts.com/) there:
 
 ```bash
 oh-my-posh font install CascadiaCode
 ```
+
+`install.sh` runs this itself only when it finds a desktop session (`$DISPLAY` or `$WAYLAND_DISPLAY`), and a font failure never fails the install.
 
 Then in VS Code settings:
 
@@ -69,7 +75,7 @@ Then in VS Code settings:
 | File | Purpose |
 |---|---|
 | `install.sh` | Idempotent installer (only installs what's missing; works as root without sudo; backs up existing dotfiles to `*.bak.<timestamp>`; lists failed steps and exits non-zero) |
-| `.zshrc` | Zsh config: plugins, tools, completion, history |
+| `.zshrc` | Zsh config: plugins, tools, completion, history; sources untracked `~/.zshrc.local` |
 | `.vimrc` | Vim settings |
 | `.tmux.conf` | tmux settings |
 | `.nanorc` | nano settings; loads the syntaxes in `nano/` |
