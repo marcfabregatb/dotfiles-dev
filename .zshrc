@@ -84,3 +84,13 @@ ZSH_AUTOSUGGEST_STRATEGY=(history completion)
 # Syntax Highlighting (colors commands as you type; must stay last in this file)
 [[ -f "$DOTFILES_DIR/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh" ]] && \
     source "$DOTFILES_DIR/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"
+
+# bun completions
+[ -s "/home/marc/.bun/_bun" ] && source "/home/marc/.bun/_bun"
+
+# bun
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"
+
+# LifeOS launch command (loads the LifeOS system prompt)
+alias lifeos='bun "$HOME/.claude/LIFEOS/TOOLS/lifeos.ts" -s "$HOME/.claude/LIFEOS/LIFEOS_SYSTEM_PROMPT.md"'
